@@ -111,3 +111,15 @@ export function getBotSetting(bot, key, def = null) {
 export function setBotSetting(bot, key, value) {
   save('bot_settings', [bot, key].join(SEP), { bot, key, value: String(value) });
 }
+
+// ---- menu image (base64 string in Redis) --------------------------------
+const menuImageKey = (bot) => `gb:menu_image:${bot}`;
+
+export async function saveMenuImage(bot, buffer) {
+  await redis.set(menuImageKey(bot), buffer.toString('base64'));
+}
+
+export async function getMenuImage(bot) {
+  const b64 = await redis.get(menuImageKey(bot));
+  return b64 ? Buffer.from(b64, 'base64') : null;
+}

@@ -52,10 +52,17 @@ async function connect(number, entry) {
     browser: Browsers.ubuntu('Chrome'),
     printQRInTerminal: false,
     markOnlineOnConnect: false,
+    // Lets WhatsApp ask for a resend of a message; we don't keep a message store.
+    getMessage: async () => undefined,
   });
   entry.sock = sock;
 
+  // Ignore events from an old socket that was replaced by a reconnect, so it
+  // can't write stale keys over the newer connection's state.
+  const isCurrent = () => entry.sock === sock && !entry.stopped;
+
   sock.ev.on('creds.update', async () => {
+    if (!isCurrent()) return;
     await saveCreds();
     if (sock.authState.creds.registered) await markRegistered(number);
   });
@@ -78,6 +85,7 @@ async function connect(number, entry) {
   };
 
   sock.ev.on('connection.update', async (u) => {
+    if (!isCurrent()) return;
     if (u.qr) askCode(); // socket is ready for pairing
     if (u.connection === 'open') {
       entry.status = 'connected';

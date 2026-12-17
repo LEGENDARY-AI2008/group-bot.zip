@@ -2,9 +2,14 @@
 // Sudo and private mode are stored per paired number.
 
 import { card, MASTER_NUMBERS } from '../style.js';
-import { getBotSetting, setBotSetting } from '../db.js';
-import { userPart } from '../util.js';
+import pino from 'pino';
+import { downloadMediaMessage } from '@whiskeysockets/baileys';
+import { getBotSetting, setBotSetting, saveMenuImage } from '../db.js';
+import { userPart, getContent, unwrap } from '../util.js';
 import { sessionCount } from '../sessions.js';
+
+const logger = pino({ level: 'silent' });
+const MAX_MENU_IMAGE = 900 * 1024;
 
 export function getSudoList(bot) {
   return (getBotSetting(bot, 'sudo', '') || '').split(',').filter(Boolean);
@@ -22,6 +27,37 @@ const numOf = (ctx) => {
 const started = Date.now();
 
 export const botCommands = {
+  addpp: {
+    sudoOnly: true,
+    async run(ctx) {
+      const c = getContent(ctx.msg);
+      let source = null;
+      if (c.m.imageMessage) {
+        source = ctx.msg;
+      } else if (c.ctxInfo.quotedMessage) {
+        const q = unwrap(c.ctxInfo.quotedMessage);
+        if (q?.imageMessage) {
+          source = {
+            key: { remoteJid: ctx.jid, id: c.ctxInfo.stanzaId, participant: c.ctxInfo.participant },
+            message: q,
+          };
+        }
+      }
+      if (!source) {
+        return ctx.reply(card('Menu image', [`Reply to an image with ${ctx.prefix}addpp to set it as the menu image.`]));
+      }
+      const buffer = await downloadMediaMessage(source, 'buffer', {}, {
+        logger,
+        reuploadRequest: ctx.sock.updateMediaMessage,
+      });
+      if (buffer.length > MAX_MENU_IMAGE) {
+        return ctx.reply(card('Image too big', ['Send an image under 900 KB.']));
+      }
+      await saveMenuImage(ctx.bot, buffer);
+      return ctx.reply(card('Menu image', ['Saved. The menu will show this image now.']));
+    },
+  },
+
   setsudo: {
     sudoOnly: true,
     async run(ctx) {

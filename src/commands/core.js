@@ -7,6 +7,7 @@ import { funCommands } from './fun.js';
 import { mediaCommands } from './media.js';
 import { deviceCommands } from './device.js';
 import { BOT_NAME, MASTER_NAME, MASTER_NUMBERS, PREFIX, card } from '../style.js';
+import { getMenuImage } from '../db.js';
 
 const list = (set) => Object.keys(set).sort().map((c) => `${PREFIX}${c}`).join('\n');
 
@@ -29,8 +30,7 @@ export const coreCommands = {
 
   menu: {
     async run(ctx) {
-      return ctx.reply(
-        card(`${BOT_NAME} menu`, [
+      const text = card(`${BOT_NAME} menu`, [
           `Prefix: *${PREFIX}*`,
           '',
           '👥 *Group control*',
@@ -56,8 +56,10 @@ export const coreCommands = {
           '',
           '⚡ *Basics*',
           `${PREFIX}menu  ${PREFIX}ping  ${PREFIX}owner`,
-        ])
-      );
+      ]);
+      const image = await getMenuImage(ctx.bot);
+      if (image) return ctx.sock.sendMessage(ctx.jid, { image, caption: text }, { quoted: ctx.msg });
+      return ctx.reply(text);
     },
   },
 };
