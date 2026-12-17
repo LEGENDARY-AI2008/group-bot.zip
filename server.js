@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { initDb } from './src/db.js';
 import {
   cleanNumber,
   requestPairing,
@@ -59,6 +60,7 @@ app.get('/api/status', (req, res) => {
 
 app.get('/health', (_req, res) => res.json({ ok: true, sessions: sessionCount() }));
 
+await initDb();
 app.listen(PORT, async () => {
   console.log(`Pairing site running on port ${PORT}`);
   await restoreAll();

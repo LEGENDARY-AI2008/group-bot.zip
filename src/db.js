@@ -1,116 +1,113 @@
-import fs from 'fs';
-import path from 'path';
-import Database from 'better-sqlite3';
+import Redis from 'ioredis';
 
-const dbPath = process.env.DB_PATH || './data/bot.db';
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+// Upstash Redis. Use the rediss:// URL from the Upstash console.
+const REDIS_URL = process.env.UPSTASH_REDIS_URL || process.env.REDIS_URL;
 
-const db = new Database(dbPath);
-db.pragma('journal_mode = WAL');
+export const redis = REDIS_URL
+  ? new Redis(REDIS_URL, { maxRetriesPerRequest: 5, enableOfflineQueue: true })
+  : null;
 
-// Everything is stored per bot number (each paired number is its own bot) and,
-// where it applies, per group.
-db.exec(`
-  CREATE TABLE IF NOT EXISTS group_settings (
-    bot TEXT NOT NULL,
-    jid TEXT NOT NULL,
-    welcome_enabled INTEGER NOT NULL DEFAULT 0,
-    welcome_text TEXT,
-    goodbye_enabled INTEGER NOT NULL DEFAULT 0,
-    goodbye_text TEXT,
-    PRIMARY KEY (bot, jid)
+redis?.on('error', (err) => console.error('[redis]', err.message));
+
+// Each table is one Redis hash: HSET gb:<table> <field> <json>.
+// All data is loaded into memory at startup, so reads stay synchronous and
+// writes go to Redis in the background.
+const TABLES = ['group_settings', 'flags', 'member_state', 'bot_settings'];
+const cache = new Map(TABLES.map((t) => [t, new Map()]));
+const hashKey = (table) => `gb:${table}`;
+const SEP = '|';
+
+export async function initDb() {
+  if (!redis) {
+    throw new Error('UPSTASH_REDIS_URL is not set. Add your Upstash Redis URL to the environment.');
+  }
+  for (const table of TABLES) {
+    const all = await redis.hgetall(hashKey(table));
+    for (const [field, json] of Object.entries(all)) {
+      cache.get(table).set(field, JSON.parse(json));
+    }
+  }
+  console.log('Database ready (Upstash Redis)');
+}
+
+function save(table, field, value) {
+  cache.get(table).set(field, value);
+  redis.hset(hashKey(table), field, JSON.stringify(value)).catch((err) =>
+    console.error(`[redis] write to ${table} failed:`, err.message)
   );
+}
 
-  -- on/off switches and small settings per group (antilink, slowmode, ...)
-  CREATE TABLE IF NOT EXISTS flags (
-    bot TEXT NOT NULL,
-    jid TEXT NOT NULL,
-    key TEXT NOT NULL,
-    value TEXT,
-    PRIMARY KEY (bot, jid, key)
+function remove(table, field) {
+  cache.get(table).delete(field);
+  redis.hdel(hashKey(table), field).catch((err) =>
+    console.error(`[redis] delete from ${table} failed:`, err.message)
   );
-
-  -- per member state: warn counts, jail, mute, ban
-  CREATE TABLE IF NOT EXISTS member_state (
-    bot TEXT NOT NULL,
-    jid TEXT NOT NULL,
-    user TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    value TEXT,
-    until INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (bot, jid, user, kind)
-  );
-
-  -- settings for the whole bot number (mode, prefix, sudo list, anticall)
-  CREATE TABLE IF NOT EXISTS bot_settings (
-    bot TEXT NOT NULL,
-    key TEXT NOT NULL,
-    value TEXT,
-    PRIMARY KEY (bot, key)
-  );
-`);
+}
 
 const ALLOWED = ['welcome_enabled', 'welcome_text', 'goodbye_enabled', 'goodbye_text'];
 
+// ---- group settings ----------------------------------------------------
 export function getGroup(bot, jid) {
-  db.prepare('INSERT OR IGNORE INTO group_settings (bot, jid) VALUES (?, ?)').run(bot, jid);
-  return db.prepare('SELECT * FROM group_settings WHERE bot = ? AND jid = ?').get(bot, jid);
+  const field = [bot, jid].join(SEP);
+  let row = cache.get('group_settings').get(field);
+  if (!row) {
+    row = { bot, jid, welcome_enabled: 0, welcome_text: null, goodbye_enabled: 0, goodbye_text: null };
+    save('group_settings', field, row);
+  }
+  return row;
 }
 
 export function setGroupField(bot, jid, field, value) {
   if (!ALLOWED.includes(field)) throw new Error(`Field not allowed: ${field}`);
-  getGroup(bot, jid);
-  db.prepare(`UPDATE group_settings SET ${field} = ? WHERE bot = ? AND jid = ?`).run(value, bot, jid);
+  const row = getGroup(bot, jid);
+  save('group_settings', [bot, jid].join(SEP), { ...row, [field]: value });
 }
 
 // ---- flags -------------------------------------------------------------
 export function getFlag(bot, jid, key, def = null) {
-  const row = db.prepare('SELECT value FROM flags WHERE bot = ? AND jid = ? AND key = ?').get(bot, jid, key);
+  const row = cache.get('flags').get([bot, jid, key].join(SEP));
   return row ? row.value : def;
 }
 
 export function setFlag(bot, jid, key, value) {
-  db.prepare(
-    'INSERT INTO flags (bot, jid, key, value) VALUES (?, ?, ?, ?) ON CONFLICT(bot, jid, key) DO UPDATE SET value = excluded.value'
-  ).run(bot, jid, key, String(value));
+  save('flags', [bot, jid, key].join(SEP), { bot, jid, key, value: String(value) });
 }
 
 // ---- member state ------------------------------------------------------
 export function getMember(bot, jid, user, kind) {
-  return db
-    .prepare('SELECT value, until FROM member_state WHERE bot = ? AND jid = ? AND user = ? AND kind = ?')
-    .get(bot, jid, user, kind);
+  const row = cache.get('member_state').get([bot, jid, user, kind].join(SEP));
+  return row ? { value: row.value, until: row.until } : undefined;
 }
 
 export function setMember(bot, jid, user, kind, value = '', until = 0) {
-  db.prepare(
-    `INSERT INTO member_state (bot, jid, user, kind, value, until) VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(bot, jid, user, kind) DO UPDATE SET value = excluded.value, until = excluded.until`
-  ).run(bot, jid, user, kind, String(value), until);
+  save('member_state', [bot, jid, user, kind].join(SEP), {
+    bot, jid, user, kind, value: String(value), until,
+  });
 }
 
 export function delMember(bot, jid, user, kind) {
-  db.prepare('DELETE FROM member_state WHERE bot = ? AND jid = ? AND user = ? AND kind = ?').run(bot, jid, user, kind);
+  remove('member_state', [bot, jid, user, kind].join(SEP));
 }
 
 export function clearMembers(bot, jid, kind) {
-  db.prepare('DELETE FROM member_state WHERE bot = ? AND jid = ? AND kind = ?').run(bot, jid, kind);
+  for (const [field, row] of cache.get('member_state')) {
+    if (row.bot === bot && row.jid === jid && row.kind === kind) remove('member_state', field);
+  }
 }
 
 export function listMembers(bot, jid, kind) {
-  return db
-    .prepare('SELECT user, value, until FROM member_state WHERE bot = ? AND jid = ? AND kind = ? ORDER BY user')
-    .all(bot, jid, kind);
+  return [...cache.get('member_state').values()]
+    .filter((r) => r.bot === bot && r.jid === jid && r.kind === kind)
+    .sort((a, b) => (a.user < b.user ? -1 : a.user > b.user ? 1 : 0))
+    .map((r) => ({ user: r.user, value: r.value, until: r.until }));
 }
 
 // ---- bot settings ------------------------------------------------------
 export function getBotSetting(bot, key, def = null) {
-  const row = db.prepare('SELECT value FROM bot_settings WHERE bot = ? AND key = ?').get(bot, key);
+  const row = cache.get('bot_settings').get([bot, key].join(SEP));
   return row ? row.value : def;
 }
 
 export function setBotSetting(bot, key, value) {
-  db.prepare(
-    'INSERT INTO bot_settings (bot, key, value) VALUES (?, ?, ?) ON CONFLICT(bot, key) DO UPDATE SET value = excluded.value'
-  ).run(bot, key, String(value));
+  save('bot_settings', [bot, key].join(SEP), { bot, key, value: String(value) });
 }

@@ -1,26 +1,19 @@
-import fs from 'fs';
-import path from 'path';
 import pino from 'pino';
 import makeWASocket, {
-  useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
   Browsers,
   jidNormalizedUser,
 } from '@whiskeysockets/baileys';
 import { attachHandlers } from './handler.js';
+import { useRedisAuthState, clearAuth, markRegistered, listStoredSessions, readCreds } from './redisAuth.js';
 
-const SESSIONS_DIR = process.env.SESSIONS_DIR || './sessions';
 const MAX_SESSIONS = parseInt(process.env.MAX_SESSIONS || '20', 10);
 const PAIR_TIMEOUT_MS = 3 * 60 * 1000;
 const logger = pino({ level: 'silent' });
 
-fs.mkdirSync(SESSIONS_DIR, { recursive: true });
-
 // number -> { sock, status, stopped, pairTimer, codeResolve, codeReject }
 const sessions = new Map();
-
-const sessionDir = (number) => path.join(SESSIONS_DIR, number);
 
 export function cleanNumber(raw) {
   const n = String(raw || '').replace(/\D/g, '');
@@ -45,11 +38,11 @@ async function removeSession(number) {
     if (entry.codeReject) entry.codeReject(new Error('Session closed before a code was issued.'));
   }
   sessions.delete(number);
-  fs.rmSync(sessionDir(number), { recursive: true, force: true });
+  await clearAuth(number);
 }
 
 async function connect(number, entry) {
-  const { state, saveCreds } = await useMultiFileAuthState(sessionDir(number));
+  const { state, saveCreds } = await useRedisAuthState(number);
   const { version } = await fetchLatestBaileysVersion();
 
   const sock = makeWASocket({
@@ -62,7 +55,10 @@ async function connect(number, entry) {
   });
   entry.sock = sock;
 
-  sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('creds.update', async () => {
+    await saveCreds();
+    if (sock.authState.creds.registered) await markRegistered(number);
+  });
   attachHandlers(sock, number);
 
   let codeAsked = false;
@@ -86,6 +82,7 @@ async function connect(number, entry) {
     if (u.connection === 'open') {
       entry.status = 'connected';
       clearTimeout(entry.pairTimer);
+      await markRegistered(number);
       console.log(`[${number}] connected`);
       try {
         const self = jidNormalizedUser(sock.user.id);
@@ -154,20 +151,12 @@ export async function requestPairing(number) {
 
 // Bring back every paired number after a restart
 export async function restoreAll() {
-  if (!fs.existsSync(SESSIONS_DIR)) return;
-  for (const number of fs.readdirSync(SESSIONS_DIR)) {
-    const credsPath = path.join(sessionDir(number), 'creds.json');
-    if (!fs.existsSync(credsPath)) {
-      fs.rmSync(sessionDir(number), { recursive: true, force: true });
-      continue;
-    }
-    try {
-      const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
-      if (!creds.registered) {
-        fs.rmSync(sessionDir(number), { recursive: true, force: true });
-        continue;
-      }
-    } catch {
+  const numbers = await listStoredSessions();
+  for (const number of numbers) {
+    let creds = null;
+    try { creds = await readCreds(number); } catch {}
+    if (!creds?.registered) {
+      await clearAuth(number);
       continue;
     }
     if (sessions.size >= MAX_SESSIONS) break;

@@ -17,13 +17,11 @@ WhatsApp: Settings > Linked devices > Link a device > Link with phone number ins
 ## Deploy on Render
 
 - New Web Service, build command `npm install`, start command `npm start`.
-- Use a paid instance (free ones sleep and the bots go offline).
-- Add a Disk, e.g. mounted at `/data`, then set env vars:
-  - `SESSIONS_DIR=/data/sessions`
-  - `DB_PATH=/data/bot.db`
-  - `MAX_SESSIONS=20` (raise it based on your instance memory; each number uses RAM)
+- Create a free database at https://console.upstash.com (Redis), copy the `rediss://` URL.
+- Set the env var `UPSTASH_REDIS_URL` to that URL.
+- `MAX_SESSIONS=20` (raise it based on your instance memory; each number uses RAM).
 
-Without a disk, every redeploy wipes the sessions and everyone has to pair again.
+Paired numbers and settings are stored in Upstash, so a redeploy or restart keeps them. No disk is needed.
 
 ## Commands (20 group commands + menu + ping)
 
