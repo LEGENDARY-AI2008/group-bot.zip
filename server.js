@@ -1,3 +1,8 @@
+// Log unexpected errors from WhatsApp instead of exiting, so one failed
+// message doesn't restart the whole server.
+process.on('unhandledRejection', (err) => console.error('[unhandledRejection]', err?.message || err));
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err?.message || err));
+
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
