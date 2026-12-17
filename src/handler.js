@@ -62,8 +62,10 @@ export function attachHandlers(sock, bot) {
 
   // Commands
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    console.log(`[${bot}] upsert type=${type} count=${messages.length}`);
     if (type !== 'notify') return;
     for (const msg of messages) {
+      console.log(`[${bot}] message from ${msg.key.remoteJid} fromMe=${msg.key.fromMe} hasMessage=${!!msg.message}`);
       try {
         await handleMessage(sock, bot, msg);
       } catch (err) {
